@@ -1,0 +1,1083 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32-CSI 3D Indoor Localization, Random Forest &amp; Telemetry Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        * { box-sizing: border-box; }
+        body { background-color: #090d16; color: #e2e8f0; overflow-x: hidden; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #0f172a; }
+        ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+        input[type=range] { -webkit-appearance: none; background: transparent; }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none; height: 14px; width: 14px; border-radius: 50%;
+            background: #38bdf8; cursor: pointer; margin-top: -5px;
+            box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%; height: 4px; cursor: pointer; background: #1e293b; border-radius: 2px;
+        }
+        .node-label {
+            position: absolute; transform: translate(-50%, -100%);
+            pointer-events: none; transition: opacity 0.12s ease; z-index: 10;
+        }
+        .pulse-dot { animation: pulse-ring 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite; }
+        @keyframes pulse-ring {
+            0% { transform: scale(0.85); opacity: 0.9; }
+            70% { transform: scale(1.6); opacity: 0; }
+            100% { transform: scale(1.6); opacity: 0; }
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col font-sans select-none">
+
+    <!-- TOP HEADER -->
+    <header class="bg-slate-900/90 border-b border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 z-20 backdrop-blur-md">
+        <div class="flex items-center gap-3">
+            <div class="w-9 h-9 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z"/>
+                </svg>
+            </div>
+            <div>
+                <div class="flex items-center gap-2">
+                    <h1 class="text-sm sm:text-base font-bold tracking-wide text-slate-100">ESP32-CSI 3D LOCALIZATION &amp; ML DASHBOARD</h1>
+                    <span class="hidden sm:inline-block px-2 py-0.5 text-[10px] font-mono font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 rounded">2437 MHz • 1024-pt IFFT</span>
+                </div>
+                <p class="text-[11px] text-slate-400 font-mono">Room: 8.40m (X) × 6.40m (Y) × 4.50m (Z) • 6-Node Multi-Static Array</p>
+            </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            <div class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 border border-emerald-500/30 text-xs font-mono">
+                <span class="relative flex h-2.5 w-2.5">
+                    <span class="pulse-dot absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                    <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+                </span>
+                <span id="status-badge" class="text-emerald-400 font-semibold">READY • LOAD CSV</span>
+            </div>
+
+            <label class="cursor-pointer flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold transition">
+                <span>Load CSV</span>
+                <input type="file" id="csv-upload" accept=".csv,.xls,.txt" class="hidden">
+            </label>
+
+            <button id="btn-live-csv" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition">
+                Connect Live CSV
+            </button>
+
+            <label class="cursor-pointer flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-xs font-mono text-purple-200 transition" title="Load rf_model_dashboard.json or existing RF HTML">
+                <span>Load RF Model</span>
+                <input type="file" id="rf-upload" accept=".json,.html" class="hidden">
+            </label>
+        </div>
+    </header>
+
+    <!-- MAIN GRID -->
+    <main class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 p-3">
+
+        <!-- LEFT 8 COLS: 3D VIEWPORT + 4 REAL CSI/IFFT CHARTS -->
+        <div class="lg:col-span-8 flex flex-col gap-3">
+            
+            <!-- 3D VIEWPORT -->
+            <div class="relative w-full h-[440px] sm:h-[510px] bg-slate-950 rounded-xl border border-slate-800 overflow-hidden shadow-2xl">
+                <div id="canvas-container" class="w-full h-full cursor-grab active:cursor-grabbing"></div>
+                <div id="labels-layer" class="absolute inset-0 overflow-hidden pointer-events-none"></div>
+
+                <!-- Camera Presets -->
+                <div class="absolute top-3 left-3 flex flex-wrap gap-1.5 z-10">
+                    <button data-cam="iso" class="cam-btn px-2.5 py-1.5 rounded-lg text-xs font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/50 backdrop-blur-md">Isometric</button>
+                    <button data-cam="top" class="cam-btn px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900/80 text-slate-300 hover:bg-slate-800 border border-slate-700/80 backdrop-blur-md">Top-Down (XY)</button>
+                    <button data-cam="side" class="cam-btn px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900/80 text-slate-300 hover:bg-slate-800 border border-slate-700/80 backdrop-blur-md">Side Elevation</button>
+                    <button data-cam="follow" class="cam-btn px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900/80 text-slate-300 hover:bg-slate-800 border border-slate-700/80 backdrop-blur-md">Follow Human</button>
+                </div>
+
+                <!-- Estimator Legend -->
+                <div class="hidden sm:flex items-center gap-3 absolute top-3 right-3 px-3 py-1.5 rounded-lg bg-slate-900/85 border border-slate-800 backdrop-blur-md text-[11px] font-mono z-10">
+                    <span class="flex items-center gap-1.5 text-emerald-300"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>Human (CSV / ML)</span>
+                    <span class="flex items-center gap-1.5 text-purple-300"><span class="w-2.5 h-2.5 rotate-45 bg-purple-400"></span>ML Prediction</span>
+                    <span class="flex items-center gap-1.5 text-rose-300"><span class="w-2.5 h-2.5 rounded-full bg-rose-400"></span>Path Loss</span>
+                </div>
+
+                <!-- Bottom Playback & Gradual Walk Speed Bar -->
+                <div class="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-800 backdrop-blur-md z-10">
+                    <div class="flex items-center gap-2">
+                        <button id="btn-play-pause" class="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition">
+                            Pause
+                        </button>
+                        <button id="btn-reset-trail" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-medium transition">
+                            Clear Trail
+                        </button>
+                        <label class="hidden md:flex items-center gap-1.5 text-[11px] font-mono text-slate-300 ml-1">
+                            <span>Walk Speed</span>
+                            <input type="range" id="walk-speed" min="0.4" max="3.0" step="0.1" value="1.2" class="w-20">
+                            <span id="walk-speed-val" class="text-cyan-300">1.2 m/s</span>
+                        </label>
+                    </div>
+
+                    <div class="flex items-center gap-2.5 flex-1 justify-end min-w-[210px]">
+                        <label id="follow-live-wrap" class="hidden items-center gap-1 text-[11px] font-mono text-emerald-300">
+                            <input type="checkbox" id="chk-follow-latest" checked> Follow Latest
+                        </label>
+                        <input type="range" id="csv-scrubber" min="0" max="0" value="0" class="w-full max-w-xs">
+                        <span id="csv-frame-label" class="text-[11px] font-mono text-slate-300 whitespace-nowrap">0 / 0</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 6-NODE COLOR LEGEND -->
+            <div class="bg-slate-900/90 border border-slate-800 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                <span class="text-slate-400 font-semibold">CSI SUBCARRIER TRACES (ks = -26..+26):</span>
+                <div id="node-legend" class="flex flex-wrap items-center gap-3"></div>
+            </div>
+
+            <!-- 4 REAL CSI / 1024-PT IFFT CHARTS -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3">
+                    <div class="flex justify-between mb-1">
+                        <span class="text-xs font-semibold text-slate-200">Amplitude vs. Frequency</span>
+                        <span class="text-[10px] font-mono text-cyan-400">Subcarrier index (k)</span>
+                    </div>
+                    <div class="relative h-40 w-full"><canvas id="chart0" class="w-full h-full block"></canvas></div>
+                </div>
+
+                <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3">
+                    <div class="flex justify-between mb-1">
+                        <span class="text-xs font-semibold text-slate-200">Phase vs. Frequency</span>
+                        <span class="text-[10px] font-mono text-violet-400">-π to +π rad</span>
+                    </div>
+                    <div class="relative h-40 w-full"><canvas id="chart1" class="w-full h-full block"></canvas></div>
+                </div>
+
+                <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3">
+                    <div class="flex justify-between mb-1">
+                        <span class="text-xs font-semibold text-slate-200">1024-pt IFFT Amplitude vs. Delay</span>
+                        <span class="text-[10px] font-mono text-emerald-400">0 – 12.8 µs CIR</span>
+                    </div>
+                    <div class="relative h-40 w-full"><canvas id="chart2" class="w-full h-full block"></canvas></div>
+                </div>
+
+                <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3">
+                    <div class="flex justify-between mb-1">
+                        <span class="text-xs font-semibold text-slate-200">1024-pt IFFT Phase vs. Delay</span>
+                        <span class="text-[10px] font-mono text-amber-400">0 – 12.8 µs (rad)</span>
+                    </div>
+                    <div class="relative h-40 w-full"><canvas id="chart3" class="w-full h-full block"></canvas></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- RIGHT 4 COLS: COORDINATE COMPARISON, RF OUTPUT & ANCHOR RSSI -->
+        <aside class="lg:col-span-4 flex flex-col gap-3">
+
+            <!-- RANDOM FOREST + ACTUAL + PATH LOSS COMPARISON -->
+            <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">3D Localization Estimates</h2>
+                    <span id="timestamp-readout" class="text-[11px] font-mono text-cyan-300">--:--</span>
+                </div>
+
+                <!-- Smoothly Interpolated Human Position -->
+                <div class="bg-slate-950 border-l-4 border-emerald-400 rounded-lg p-2.5">
+                    <div class="flex justify-between text-[11px] font-mono text-emerald-300 mb-1">
+                        <span id="human-source-label">HUMAN WALK POSITION</span>
+                        <span id="walk-state-tag">IDLE</span>
+                    </div>
+                    <div id="pos-actual" class="text-sm font-mono font-bold text-slate-100">X: --  Y: --  Z: --</div>
+                </div>
+
+                <!-- ExtraTrees / Random Forest ML Prediction -->
+                <div class="bg-slate-950 border-l-4 border-purple-400 rounded-lg p-2.5">
+                    <div class="flex justify-between text-[11px] font-mono text-purple-300 mb-1">
+                        <span id="ml-title-tag">ML TREE ENSEMBLE</span>
+                        <span id="rf-err-tag">ERR: --</span>
+                    </div>
+                    <div id="pos-rf" class="text-sm font-mono font-bold text-slate-100">Load rf_model_dashboard.json</div>
+                </div>
+
+                <!-- Log-Distance Path Loss Localization -->
+                <div class="bg-slate-950 border-l-4 border-rose-400 rounded-lg p-2.5">
+                    <div class="flex justify-between text-[11px] font-mono text-rose-300 mb-1">
+                        <span>RSSI PATH-LOSS SOLVER</span>
+                        <span id="pl-err-tag">ERR: --</span>
+                    </div>
+                    <div id="pos-pl" class="text-sm font-mono font-bold text-slate-100">X: --  Y: --  Z: --</div>
+                </div>
+            </div>
+
+            <!-- 6-NODE ANCHOR RSSI & EUCLIDEAN RANGE -->
+            <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 flex-1">
+                <div class="flex items-center justify-between mb-3">
+                    <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">6-Node ESP32 Anchor Telemetry</h2>
+                    <span class="text-[10px] font-mono text-slate-500">Measured RSSI &amp; 3D Range</span>
+                </div>
+                <div id="anchor-list" class="space-y-2"></div>
+            </div>
+        </aside>
+    </main>
+
+    <div id="toast-box" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+    <script>
+    'use strict';
+
+    /**
+     * ============================================================================
+     * 1. SYSTEM GEOMETRY, SUBCARRIERS & ANCHOR NODES
+     * ============================================================================
+     */
+    const ROOM = { widthX: 8.4, depthY: 6.4, heightZ: 4.5 };
+    const KS = [-26, -19, -11, -3, 3, 11, 19, 26];
+    const K_LABELS = ['-26', '-19', '-11', '-3', '+3', '+11', '+19', '+26'];
+    const NODE_COLORS = ['#38bdf8', '#fb923c', '#4ade80', '#f87171', '#c084fc', '#facc15'];
+
+    const ANCHORS = [
+        { id: 'A', num: 1, label: 'Node 1 / A', x: 0.0, y: 0.0, z: 0.72, color: NODE_COLORS[0] },
+        { id: 'B', num: 2, label: 'Node 2 / B', x: 0.0, y: 6.0, z: 0.72, color: NODE_COLORS[1] },
+        { id: 'C', num: 3, label: 'Node 3 / C', x: 8.4, y: 6.0, z: 0.72, color: NODE_COLORS[2] },
+        { id: 'D', num: 4, label: 'Node 4 / D', x: 8.4, y: 0.0, z: 0.72, color: NODE_COLORS[3] },
+        { id: 'E', num: 5, label: 'Node 5 / E', x: 8.4, y: 0.0, z: 4.47, color: NODE_COLORS[4] },
+        { id: 'F', num: 6, label: 'Node 6 / F', x: 0.0, y: 6.4, z: 4.47, color: NODE_COLORS[5] }
+    ];
+
+    let CAL_DATA = [];
+    let FOREST_MODEL = null;
+
+    const dist3D = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    const mean = arr => arr.length ? arr.reduce((x, y) => x + y, 0) / arr.length : NaN;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const roomToThree = (rx, ry, rz) => new THREE.Vector3(rx, rz, ry);
+
+    // Precompute Path-Loss Search Grid
+    const PL_GRID = [], PL_GX = [];
+    const pathLossFeature = p => ANCHORS.map(n => 10 * Math.log10(Math.max(0.1, dist3D([n.x, n.y, n.z], p))));
+    for (let i = 0; i <= 42; i++) {
+        for (let j = 0; j <= 32; j++) {
+            for (let k = 0; k <= 12; k++) {
+                const p = [i * 0.2, j * 0.2, 0.72 + k * 0.15];
+                PL_GRID.push(p);
+                PL_GX.push(pathLossFeature(p));
+            }
+        }
+    }
+    let CAL_CX = [];
+
+    /**
+     * ============================================================================
+     * 2. APPLICATION STATE & GRADUAL HUMAN WALKING CONTROLLER
+     * ============================================================================
+     */
+    const state = {
+        isPlaying: true,
+        rows: [],
+        schema: null,
+        rowIndex: 0,
+        humanPos: [4.2, 3.2, 1.15],
+        targetPos: [4.2, 3.2, 1.15],
+        rfPos: null,
+        plPos: null,
+        walkSpeed: 1.2,
+        dwellTimer: 0,
+        stridePhase: 0,
+        humanYaw: 0,
+        cameraMode: 'iso',
+        series: [],
+        liveHandle: null,
+        liveSignature: '',
+        busy: false
+    };
+
+    function showToast(msg, isErr = false) {
+        const box = document.getElementById('toast-box');
+        const el = document.createElement('div');
+        el.className = `px-3.5 py-2 rounded-lg bg-slate-900/95 border ${isErr ? 'border-rose-500/60 text-rose-200' : 'border-cyan-500/60 text-cyan-200'} shadow-xl text-xs font-mono backdrop-blur-md transition-opacity duration-300`;
+        el.textContent = msg;
+        box.appendChild(el);
+        setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, 3500);
+    }
+
+    /**
+     * ============================================================================
+     * 3. CSV PARSING, 1024-PT RADIX-2 IFFT & 129-FEATURE TREE ENSEMBLE INFERENCE
+     * ============================================================================
+     */
+    function splitCsvLine(line) {
+        return (line.match(/("(?:[^"]|"")*"|[^,]*)(,|$)/g) || [])
+            .map(v => v.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"').trim());
+    }
+
+    function buildCsvSchema(headerLine) {
+        const names = splitCsvLine(headerLine);
+        const get = s => names.indexOf(s);
+        const r = ANCHORS.map((_, i) => get(`ESP32_NODE_${i + 1}_RSSI`));
+        if (r.includes(-1)) throw new Error('Missing ESP32_NODE_*_RSSI columns in CSV.');
+        return {
+            r,
+            xyz: ['X_Coord', 'Y_Coord', 'Z_Coord'].map(get),
+            time: get('Timestamp'),
+            bins: ANCHORS.map((_, i) => ['Amp', 'Phase'].map(kind => KS.map(k => get(`ESP32_NODE_${i + 1}_${kind}_${k}`))))
+        };
+    }
+
+    function parseCsvRow(line, sc) {
+        const cells = splitCsvLine(line);
+        const num = j => (j >= 0 && cells[j] !== '' && Number.isFinite(Number(cells[j]))) ? Number(cells[j]) : NaN;
+        return {
+            r: sc.r.map(num),
+            p: sc.xyz.map(num),
+            t: sc.time >= 0 ? (cells[sc.time] || '') : '',
+            bins: sc.bins.map(pair => pair.map(js => js.map(num)))
+        };
+    }
+
+    // 1024-point Radix-2 Inverse FFT
+    function ifft1024(re, im) {
+        const n = re.length;
+        for (let i = 1, j = 0; i < n; i++) {
+            let bit = n >> 1;
+            while (j & bit) { j ^= bit; bit >>= 1; }
+            j ^= bit;
+            if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+        }
+        for (let len = 2; len <= n; len *= 2) {
+            for (let off = 0; off < n; off += len) {
+                for (let j = 0; j < len / 2; j++) {
+                    const a = off + j, b = a + len / 2;
+                    const ang = (2 * Math.PI * j) / len;
+                    const c = Math.cos(ang), s = Math.sin(ang);
+                    const u = re[b] * c - im[b] * s, v = re[b] * s + im[b] * c;
+                    re[b] = re[a] - u; im[b] = im[a] - v;
+                    re[a] += u; im[a] += v;
+                }
+            }
+        }
+        for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+    }
+
+    function computeNodeSpectra(nodeBins) {
+        const [amps, ph] = nodeBins;
+        const fs = [], ps = [], re = new Float64Array(1024), im = new Float64Array(1024);
+        let activeCount = 0;
+        KS.forEach((k, i) => {
+            const a = Number.isFinite(amps[i]) ? amps[i] : 0;
+            const p = Number.isFinite(ph[i]) ? ph[i] : 0;
+            // Store discrete subcarrier index i (0..7 corresponding to -26..+26) for frequency plots
+            fs.push([i, a]);
+            ps.push([i, a > 0 ? p : 0]);
+            if (a > 0 && Number.isFinite(ph[i])) {
+                activeCount++;
+                const bin = (k + 1024) % 1024;
+                re[bin] = a * Math.cos(ph[i]);
+                im[bin] = a * Math.sin(ph[i]);
+            }
+        });
+        if (!activeCount) return [[], [], [], []];
+        ifft1024(re, im);
+        const at = [], pt = [];
+        for (let i = 0; i < 1024; i++) {
+            const t = i / (1024 * 0.078125);
+            at.push([t, (Math.hypot(re[i], im[i]) * 1024) / activeCount]);
+            pt.push([t, Math.atan2(im[i], re[i])]);
+        }
+        return [fs, ps, at, pt];
+    }
+
+    // Supports both the 78-feature baseline model AND the 129-feature ExtraTrees/RF model
+    function predictRandomForest(sample) {
+        if (!FOREST_MODEL || !sample) return null;
+        const features = {};
+        for (let i = 0; i < 6; i++) {
+            const prefix = `ESP32_NODE_${i + 1}_`;
+            const [amp, phase] = sample.bins[i];
+            features[prefix + 'RSSI'] = sample.r[i];
+            const idx = FOREST_MODEL.active.map(k => KS.indexOf(k));
+            const raw = idx.map(j => phase[j]);
+            const activeAmps = idx.map(j => amp[j]);
+            if (!Number.isFinite(sample.r[i]) || !raw.every(Number.isFinite) || !activeAmps.every(Number.isFinite)) return null;
+
+            // 1. Unwrap phase & detrend linear slope across active subcarriers
+            const u = [raw[0]];
+            let shift = 0;
+            for (let j = 1; j < raw.length; j++) {
+                const delta = raw[j] - raw[j - 1];
+                if (Math.abs(delta) > Math.PI) {
+                    let wrapped = (((delta + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+                    if (wrapped === -Math.PI && delta > 0) wrapped = Math.PI;
+                    shift += wrapped - delta;
+                }
+                u.push(raw[j] + shift);
+            }
+            const km = mean(FOREST_MODEL.active), pm = mean(u);
+            const denom = FOREST_MODEL.active.reduce((s, k) => s + (k - km) ** 2, 0);
+            const slope = u.reduce((s, v, j) => s + (v - pm) * (FOREST_MODEL.active[j] - km), 0) / denom;
+
+            // 2. L2 norm of active amplitudes to suppress ESP32 AGC gain drift
+            const l2Norm = Math.hypot(...activeAmps) + 1e-6;
+
+            FOREST_MODEL.active.forEach((k, j) => {
+                features[prefix + 'Amp_' + k] = activeAmps[j];
+                features[prefix + 'NormAmp_' + k] = activeAmps[j] / l2Norm;
+                features[prefix + 'Phase_' + k] = u[j] - (slope * k + pm - slope * km);
+            });
+        }
+
+        // 3. Pairwise RSSI differences across all 6 nodes (15 pairs)
+        for (let i = 1; i <= 6; i++) {
+            for (let j = i + 1; j <= 6; j++) {
+                features[`RSSI_Diff_${i}_${j}`] = sample.r[i - 1] - sample.r[j - 1];
+            }
+        }
+
+        const x = FOREST_MODEL.cols.map((c, j) => {
+            const val = features[c];
+            if (!Number.isFinite(val)) return 0;
+            return Math.fround((val - FOREST_MODEL.mu[j]) / FOREST_MODEL.sd[j]);
+        });
+
+        const out = [0, 0, 0];
+        for (const tree of FOREST_MODEL.trees) {
+            let n = tree[0];
+            while (n[0] >= 0) n = tree[x[n[0]] <= n[1] ? n[2] : n[3]];
+            out[0] += n[1]; out[1] += n[2]; out[2] += n[3];
+        }
+        return out.map(v => v / FOREST_MODEL.trees.length);
+    }
+
+    function solvePathLoss(rssiAvg, truth) {
+        const use = rssiAvg.map((v, i) => Number.isFinite(v) ? i : -1).filter(i => i >= 0);
+        if (use.length < 4 || !CAL_DATA.length) return null;
+        const ids = CAL_DATA.map((_, i) => i).filter(i => !truth || dist3D(CAL_DATA[i].slice(0, 3), truth) > 0.001);
+        if (ids.length < 10) return null;
+        const fits = use.map(j => {
+            const x = ids.map(i => CAL_CX[i][j]);
+            const y = ids.map(i => CAL_DATA[i][3 + j]);
+            const mx = mean(x), my = mean(y);
+            let xx = 0, xy = 0;
+            for (let t = 0; t < x.length; t++) { xx += (x[t] - mx) ** 2; xy += (x[t] - mx) * (y[t] - my); }
+            const m = xy / xx, a = my - m * mx;
+            const s = Math.sqrt(mean(y.map((v, i) => (v - a - m * x[i]) ** 2))) || 1;
+            return { j, m, a, s };
+        });
+        const cost = PL_GX.map(x => fits.reduce((v, { j, m, a, s }) => v + ((rssiAvg[j] - a - m * x[j]) / s) ** 2, 0));
+        const low = Math.min(...cost);
+        const weights = cost.map(v => Math.exp(-(v - low) / 2));
+        const sum = weights.reduce((a, b) => a + b, 0);
+        const pos = [0, 0, 0];
+        weights.forEach((w, i) => {
+            pos[0] += PL_GRID[i][0] * (w / sum);
+            pos[1] += PL_GRID[i][1] * (w / sum);
+            pos[2] += PL_GRID[i][2] * (w / sum);
+        });
+        return pos;
+    }
+
+    /**
+     * ============================================================================
+     * 4. THREE.JS 3D SCENE (WALKING HUMAN + ML & PATH LOSS MARKERS)
+     * ============================================================================
+     */
+    let scene, camera, renderer, controls;
+    let humanGroup, leftLeg, rightLeg, leftArm, rightArm, espDeviceMesh, espGlowRing;
+    let rfMarkerMesh, plMarkerMesh;
+    let signalLines = [], trailPoints = [], trailLine;
+    const MAX_TRAIL = 240, labelElements = {};
+
+    function initThreeScene() {
+        const container = document.getElementById('canvas-container');
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x070b14);
+        scene.fog = new THREE.FogExp2(0x070b14, 0.022);
+
+        camera = new THREE.PerspectiveCamera(48, container.clientWidth / container.clientHeight, 0.1, 100);
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        container.appendChild(renderer.domElement);
+
+        controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.06;
+        controls.maxPolarAngle = Math.PI * 0.495;
+
+        scene.add(new THREE.AmbientLight(0x94a3b8, 0.7));
+        const dirLight = new THREE.DirectionalLight(0xe0f2fe, 0.9);
+        dirLight.position.set(10, 14, 10);
+        scene.add(dirLight);
+
+        // Room Floor & Wireframe
+        const floor = new THREE.Mesh(
+            new THREE.PlaneGeometry(ROOM.widthX, ROOM.depthY),
+            new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.85 })
+        );
+        floor.rotation.x = -Math.PI / 2;
+        floor.position.set(ROOM.widthX / 2, 0, ROOM.depthY / 2);
+        scene.add(floor);
+
+        const boxGeo = new THREE.BoxGeometry(ROOM.widthX, ROOM.heightZ, ROOM.depthY);
+        const edges = new THREE.LineSegments(
+            new THREE.EdgesGeometry(boxGeo),
+            new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35 })
+        );
+        edges.position.set(ROOM.widthX / 2, ROOM.heightZ / 2, ROOM.depthY / 2);
+        scene.add(edges);
+
+        // Grid Lines (1.2 m calibration pitch)
+        const gridMat = new THREE.LineBasicMaterial({ color: 0x1e293b });
+        for (let x = 0; x <= ROOM.widthX + 0.01; x += 1.2) {
+            scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([
+                new THREE.Vector3(x, 0.005, 0), new THREE.Vector3(x, 0.005, ROOM.depthY)
+            ]), gridMat));
+        }
+        for (let z = 0; z <= ROOM.depthY + 0.01; z += 1.2) {
+            scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([
+                new THREE.Vector3(0, 0.005, z), new THREE.Vector3(ROOM.widthX, 0.005, z)
+            ]), gridMat));
+        }
+
+        // 6 ESP32 Anchor Nodes
+        const labelsLayer = document.getElementById('labels-layer');
+        ANCHORS.forEach(a => {
+            const pos = roomToThree(a.x, a.y, a.z);
+            a.threePos = pos;
+            const grp = new THREE.Group();
+            grp.position.copy(pos);
+            grp.add(new THREE.Mesh(new THREE.SphereGeometry(0.12, 16, 16), new THREE.MeshBasicMaterial({ color: a.color })));
+            const drop = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -pos.y, 0)]),
+                new THREE.LineBasicMaterial({ color: a.color, transparent: true, opacity: 0.3 })
+            );
+            grp.add(drop);
+            scene.add(grp);
+
+            const badge = document.createElement('div');
+            badge.className = 'node-label';
+            badge.innerHTML = `<div class="px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-700 text-[10px] font-mono"><span style="color:${a.color};font-weight:700">${a.label}</span></div>`;
+            labelsLayer.appendChild(badge);
+            labelElements[a.id] = badge;
+
+            const line = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), pos.clone()]),
+                new THREE.LineBasicMaterial({ color: a.color, transparent: true, opacity: 0.35 })
+            );
+            scene.add(line);
+            signalLines.push(line);
+        });
+
+        // Walking Human Model
+        humanGroup = new THREE.Group();
+        const suitMat = new THREE.MeshStandardMaterial({ color: 0x3b7a8c, roughness: 0.5 });
+        const limbMat = new THREE.MeshStandardMaterial({ color: 0x2c4a58, roughness: 0.6 });
+        const skinMat = new THREE.MeshStandardMaterial({ color: 0xe5b89b, roughness: 0.5 });
+
+        const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.14, 0.55, 16), suitMat);
+        torso.position.y = 1.05;
+        humanGroup.add(torso);
+
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 16), skinMat);
+        head.position.y = 1.48;
+        humanGroup.add(head);
+
+        leftLeg = new THREE.Group(); leftLeg.position.set(-0.09, 0.78, 0);
+        const lLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.76, 12), limbMat);
+        lLeg.position.y = -0.38; leftLeg.add(lLeg); humanGroup.add(leftLeg);
+
+        rightLeg = new THREE.Group(); rightLeg.position.set(0.09, 0.78, 0);
+        const rLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.76, 12), limbMat);
+        rLeg.position.y = -0.38; rightLeg.add(rLeg); humanGroup.add(rightLeg);
+
+        leftArm = new THREE.Group(); leftArm.position.set(-0.22, 1.28, 0);
+        const lArm = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.04, 0.52, 12), limbMat);
+        lArm.position.y = -0.24; leftArm.add(lArm); humanGroup.add(leftArm);
+
+        rightArm = new THREE.Group(); rightArm.position.set(0.22, 1.25, 0);
+        const rArm = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.04, 0.45, 12), limbMat);
+        rArm.rotation.x = -Math.PI / 3; rArm.position.set(0, -0.1, 0.18);
+        rightArm.add(rArm); humanGroup.add(rightArm);
+
+        // Handheld ESP32 Target Device
+        const devHolder = new THREE.Group();
+        devHolder.position.set(0.18, 1.15, 0.34);
+        espDeviceMesh = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.04, 0.16), new THREE.MeshBasicMaterial({ color: 0x34d399 }));
+        devHolder.add(espDeviceMesh);
+        espGlowRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.14, 0.18, 32),
+            new THREE.MeshBasicMaterial({ color: 0x34d399, side: THREE.DoubleSide, transparent: true, opacity: 0.8 })
+        );
+        espGlowRing.rotation.x = Math.PI / 2;
+        devHolder.add(espGlowRing);
+        humanGroup.add(devHolder);
+        scene.add(humanGroup);
+
+        // ML Prediction Marker (Purple Octahedron)
+        rfMarkerMesh = new THREE.Mesh(
+            new THREE.OctahedronGeometry(0.16, 0),
+            new THREE.MeshBasicMaterial({ color: 0xc084fc, wireframe: false })
+        );
+        rfMarkerMesh.visible = false;
+        scene.add(rfMarkerMesh);
+
+        // Path-Loss Localization Marker (Coral Sphere)
+        plMarkerMesh = new THREE.Mesh(
+            new THREE.SphereGeometry(0.12, 16, 16),
+            new THREE.MeshBasicMaterial({ color: 0xfb7185 })
+        );
+        plMarkerMesh.visible = false;
+        scene.add(plMarkerMesh);
+
+        // Trajectory Trail
+        const trailGeo = new THREE.BufferGeometry();
+        trailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_TRAIL * 3), 3));
+        trailGeo.setDrawRange(0, 0);
+        trailLine = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.75 }));
+        scene.add(trailLine);
+
+        setCameraPreset('iso');
+        window.addEventListener('resize', () => {
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        });
+    }
+
+    function setCameraPreset(preset) {
+        state.cameraMode = preset;
+        const cx = ROOM.widthX / 2, cz = ROOM.depthY / 2;
+        if (preset === 'iso') { camera.position.set(12.8, 8.2, 11.8); controls.target.set(cx, 1.4, cz); }
+        else if (preset === 'top') { camera.position.set(cx, 13.5, cz + 0.01); controls.target.set(cx, 0, cz); }
+        else if (preset === 'side') { camera.position.set(cx, 2.3, 14.2); controls.target.set(cx, 2.1, cz); }
+        controls.update();
+    }
+
+    /**
+     * ============================================================================
+     * 5. ROW SELECTION, GRADUAL WALK INTERPOLATION & CHART RENDERING
+     * ============================================================================
+     */
+    function selectRow(idx) {
+        if (!state.rows.length) return;
+        state.rowIndex = Math.max(0, Math.min(idx, state.rows.length - 1));
+        document.getElementById('csv-scrubber').value = state.rowIndex;
+        document.getElementById('csv-frame-label').textContent = `${state.rowIndex + 1} / ${state.rows.length}`;
+
+        const cur = state.rows[state.rowIndex];
+        const block = state.rows.slice(Math.max(0, state.rowIndex - 4), state.rowIndex + 1);
+
+        // Run ML Tree Ensemble across sliding window for stable live predictions
+        const validRfBlock = block.map(predictRandomForest).filter(Boolean);
+        state.rfPos = validRfBlock.length
+            ? [0, 1, 2].map(axis => mean(validRfBlock.map(p => p[axis])))
+            : null;
+
+        const avgRssi = ANCHORS.map((_, i) => mean(block.map(r => r.r[i]).filter(Number.isFinite)));
+        const hasTruth = cur.p.every(Number.isFinite);
+        state.plPos = solvePathLoss(avgRssi, hasTruth ? cur.p : null);
+
+        // Drive human walking target: use Ground Truth XYZ if available, otherwise live ML prediction
+        if (hasTruth) {
+            state.targetPos = [...cur.p];
+            document.getElementById('human-source-label').textContent = 'ACTUAL CSV WALK POSITION';
+        } else if (state.rfPos) {
+            state.targetPos = [
+                clamp(state.rfPos[0], 0.2, ROOM.widthX - 0.2),
+                clamp(state.rfPos[1], 0.2, ROOM.depthY - 0.2),
+                clamp(state.rfPos[2], 0.5, 2.1)
+            ];
+            document.getElementById('human-source-label').textContent = 'LIVE ML PREDICTED WALK';
+        } else if (state.plPos) {
+            state.targetPos = [...state.plPos];
+            document.getElementById('human-source-label').textContent = 'LIVE PATH-LOSS WALK';
+        }
+
+        if (state.rowIndex === 0 && trailPoints.length === 0) {
+            state.humanPos = [...state.targetPos];
+        }
+
+        // Compute 4 CSI / 1024-pt IFFT Spectra across all 6 nodes
+        state.series = cur.bins.map(computeNodeSpectra);
+
+        // Update Telemetry Sidebar
+        document.getElementById('timestamp-readout').textContent = cur.t || `Row ${state.rowIndex + 1}`;
+        if (state.rfPos) {
+            document.getElementById('pos-rf').textContent = `X: ${state.rfPos[0].toFixed(2)}m   Y: ${state.rfPos[1].toFixed(2)}m   Z: ${state.rfPos[2].toFixed(2)}m`;
+            document.getElementById('rf-err-tag').textContent = hasTruth
+                ? `ERR: ${dist3D(state.rfPos, cur.p).toFixed(2)} m`
+                : 'LIVE MODE';
+            rfMarkerMesh.visible = true;
+            rfMarkerMesh.position.copy(roomToThree(...state.rfPos));
+        } else {
+            rfMarkerMesh.visible = false;
+        }
+
+        if (state.plPos) {
+            document.getElementById('pos-pl').textContent = `X: ${state.plPos[0].toFixed(2)}m   Y: ${state.plPos[1].toFixed(2)}m   Z: ${state.plPos[2].toFixed(2)}m`;
+            document.getElementById('pl-err-tag').textContent = hasTruth
+                ? `ERR: ${dist3D(state.plPos, cur.p).toFixed(2)} m`
+                : 'RSSI FIT';
+            plMarkerMesh.visible = true;
+            plMarkerMesh.position.copy(roomToThree(...state.plPos));
+        } else {
+            plMarkerMesh.visible = false;
+        }
+
+        ANCHORS.forEach((a, i) => {
+            const rssi = cur.r[i];
+            const d = dist3D(state.humanPos, [a.x, a.y, a.z]);
+            document.getElementById(`rssi-${a.id}`).textContent = Number.isFinite(rssi) ? `${rssi.toFixed(1)} dBm` : '-- dBm';
+            document.getElementById(`dist-${a.id}`).textContent = `d = ${d.toFixed(2)} m`;
+        });
+
+        renderCsiCharts();
+    }
+
+    function stepGradualWalk(dt) {
+        const dx = state.targetPos[0] - state.humanPos[0];
+        const dy = state.targetPos[1] - state.humanPos[1];
+        const dz = state.targetPos[2] - state.humanPos[2];
+        const distXY = Math.hypot(dx, dy);
+
+        // Move human smoothly toward target waypoint at state.walkSpeed (m/s)
+        if (distXY > 0.015) {
+            const step = Math.min(distXY, state.walkSpeed * dt);
+            state.humanPos[0] += (dx / distXY) * step;
+            state.humanPos[1] += (dy / distXY) * step;
+            state.humanPos[2] += dz * Math.min(1, dt * 5);
+
+            const targetYaw = Math.atan2(dx, dy);
+            let diff = targetYaw - state.humanYaw;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            state.humanYaw += diff * Math.min(1, dt * 8);
+            humanGroup.rotation.y = state.humanYaw;
+
+            state.stridePhase += dt * state.walkSpeed * 6.5;
+            const swing = Math.sin(state.stridePhase) * 0.55;
+            leftLeg.rotation.x = swing;
+            rightLeg.rotation.x = -swing;
+            leftArm.rotation.x = -swing * 0.7;
+            document.getElementById('walk-state-tag').textContent = `WALKING (${state.walkSpeed.toFixed(1)} m/s)`;
+        } else {
+            state.humanPos[0] = state.targetPos[0];
+            state.humanPos[1] = state.targetPos[1];
+            state.humanPos[2] += dz * Math.min(1, dt * 6);
+            leftLeg.rotation.x *= 0.85;
+            rightLeg.rotation.x *= 0.85;
+            leftArm.rotation.x *= 0.85;
+            document.getElementById('walk-state-tag').textContent = 'AT WAYPOINT';
+
+            // Advance to next CSV row in playback mode
+            if (state.isPlaying && !state.liveHandle && state.rows.length > 1) {
+                state.dwellTimer += dt;
+                if (state.dwellTimer >= 0.35) {
+                    state.dwellTimer = 0;
+                    selectRow((state.rowIndex + 1) % state.rows.length);
+                }
+            }
+        }
+
+        // Update 3D Human Transform & Adjust Device Holder Height to match Z_Coord
+        const threePos = roomToThree(state.humanPos[0], state.humanPos[1], 0);
+        humanGroup.position.set(threePos.x, 0, threePos.z);
+        espDeviceMesh.parent.position.y = clamp(state.humanPos[2], 0.5, 2.1);
+
+        const pulse = 1 + ((performance.now() * 0.0025) % 1.3);
+        espGlowRing.scale.set(pulse, pulse, 1);
+        espGlowRing.material.opacity = Math.max(0, 0.8 - (pulse - 1) * 0.6);
+
+        const devWorld = new THREE.Vector3();
+        espDeviceMesh.getWorldPosition(devWorld);
+
+        ANCHORS.forEach((a, i) => {
+            const attr = signalLines[i].geometry.attributes.position;
+            attr.setXYZ(0, devWorld.x, devWorld.y, devWorld.z);
+            attr.setXYZ(1, a.threePos.x, a.threePos.y, a.threePos.z);
+            attr.needsUpdate = true;
+        });
+
+        // Append smooth breadcrumb trail
+        if (trailPoints.length === 0 || trailPoints[trailPoints.length - 1].distanceTo(devWorld) > 0.05) {
+            trailPoints.push(devWorld.clone());
+            if (trailPoints.length > MAX_TRAIL) trailPoints.shift();
+            const attr = trailLine.geometry.attributes.position;
+            for (let i = 0; i < trailPoints.length; i++) attr.setXYZ(i, trailPoints[i].x, trailPoints[i].y, trailPoints[i].z);
+            attr.needsUpdate = true;
+            trailLine.geometry.setDrawRange(0, trailPoints.length);
+        }
+
+        if (state.cameraMode === 'follow') controls.target.lerp(devWorld, 0.1);
+        document.getElementById('pos-actual').textContent = `X: ${state.humanPos[0].toFixed(2)}m   Y: ${state.humanPos[1].toFixed(2)}m   Z: ${state.humanPos[2].toFixed(2)}m`;
+
+        // Project 2D Anchor Labels
+        const container = document.getElementById('canvas-container');
+        ANCHORS.forEach(a => {
+            const v = a.threePos.clone().project(camera);
+            const el = labelElements[a.id];
+            if (v.z > 1) { el.style.opacity = '0'; return; }
+            el.style.opacity = '1';
+            el.style.left = `${(v.x * 0.5 + 0.5) * container.clientWidth}px`;
+            el.style.top = `${(-v.y * 0.5 + 0.5) * container.clientHeight - 10}px`;
+        });
+    }
+
+    function renderCsiCharts() {
+        for (let i = 0; i < 4; i++) {
+            const canvas = document.getElementById(`chart${i}`);
+            const rect = canvas.parentElement.getBoundingClientRect();
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            canvas.width = Math.floor(rect.width * dpr);
+            canvas.height = Math.floor(rect.height * dpr);
+            const g = canvas.getContext('2d');
+            g.scale(dpr, dpr);
+
+            const w = rect.width, h = rect.height;
+            const isFreq = i < 2;
+            const l = 42, r = w - 12, b = h - 28, t = 10;
+            const data = state.series.map(d => d[i]);
+            let ymax = 1;
+            if (i % 2 === 0) for (const s of data) for (const p of s) ymax = Math.max(ymax, p[1] * 1.08);
+
+            const [x0, x1, y0, y1] = [
+                ...(isFreq ? [0, KS.length - 1] : [0, 12.8]),
+                ...(i % 2 ? [-Math.PI, Math.PI] : [0, ymax])
+            ];
+            const xy = ([x, y]) => [l + ((x - x0) / (x1 - x0)) * (r - l), b - ((y - y0) / (y1 - y0)) * (b - t)];
+
+            g.font = '10px "JetBrains Mono", monospace';
+
+            // Horizontal Y-axis gridlines & labels
+            for (let k = 0; k <= 4; k++) {
+                const gy = b - ((b - t) * k) / 4;
+                g.strokeStyle = '#1e293b';
+                g.beginPath(); g.moveTo(l, gy); g.lineTo(r, gy); g.stroke();
+                g.fillStyle = '#64748b';
+                g.textAlign = 'right';
+                g.fillText((y0 + ((y1 - y0) * k) / 4).toFixed(1), l - 4, gy + 3);
+            }
+
+            // Vertical X-axis gridlines & labels
+            if (isFreq) {
+                KS.forEach((_, idx) => {
+                    const gx = l + ((r - l) * idx) / (KS.length - 1);
+                    g.strokeStyle = '#1e293b';
+                    g.beginPath(); g.moveTo(gx, b); g.lineTo(gx, t); g.stroke();
+                    g.fillStyle = '#64748b';
+                    g.textAlign = 'center';
+                    g.fillText(K_LABELS[idx], gx, b + 12);
+                });
+            } else {
+                for (let k = 0; k <= 4; k++) {
+                    const gx = l + ((r - l) * k) / 4;
+                    g.strokeStyle = '#1e293b';
+                    g.beginPath(); g.moveTo(gx, b); g.lineTo(gx, t); g.stroke();
+                    g.fillStyle = '#64748b';
+                    g.textAlign = 'center';
+                    g.fillText((x0 + ((x1 - x0) * k) / 4).toFixed(1), gx, b + 12);
+                }
+            }
+
+            // X-axis title matching reference figure
+            g.fillStyle = '#94a3b8';
+            g.textAlign = 'center';
+            g.fillText(isFreq ? 'Subcarrier index (k)' : 'Delay (µs)', (l + r) / 2, h - 3);
+
+            // Plot traces
+            data.forEach((pts, nodeIdx) => {
+                if (!pts.length) return;
+                g.strokeStyle = NODE_COLORS[nodeIdx];
+                g.lineWidth = 1.4;
+                g.beginPath();
+                pts.forEach((p, idx) => g[idx ? 'lineTo' : 'moveTo'](...xy(p)));
+                g.stroke();
+                if (isFreq) {
+                    g.fillStyle = NODE_COLORS[nodeIdx];
+                    pts.forEach(p => { const [px, py] = xy(p); g.fillRect(px - 2, py - 2, 4, 4); });
+                }
+            });
+        }
+    }
+
+    /**
+     * ============================================================================
+     * 6. FILE LOADERS (CSV RECORDING, LIVE TAIL & RF/EXTRATREES MODEL EXTRACTOR)
+     * ============================================================================
+     */
+    function loadCsvText(text, filename, isLive = false) {
+        const lines = text.split(/\r?\n/);
+        if (isLive) lines.pop();
+        const header = lines.shift() || '';
+        if (!header.trim()) return;
+        const sc = buildCsvSchema(header.trim());
+        const parsed = lines.filter(l => l.trim()).map(l => parseCsvRow(l, sc));
+        if (!parsed.length) return;
+
+        state.schema = sc;
+        state.rows = parsed;
+        document.getElementById('csv-scrubber').max = parsed.length - 1;
+        document.getElementById('status-badge').textContent = `${isLive ? 'LIVE' : 'CSV'} • ${filename}`;
+
+        // Build Path-Loss calibration table if rows include ground-truth coordinates
+        const calRows = parsed.filter(r => r.p.every(Number.isFinite)).map(r => [...r.p, ...r.r]);
+        if (calRows.length >= 10) {
+            CAL_DATA = calRows;
+            CAL_CX = CAL_DATA.map(r => pathLossFeature(r.slice(0, 3)));
+        }
+
+        if (isLive && document.getElementById('chk-follow-latest').checked) {
+            selectRow(parsed.length - 1);
+        } else if (state.rowIndex === 0) {
+            trailPoints = [];
+            trailLine.geometry.setDrawRange(0, 0);
+            selectRow(0);
+        }
+    }
+
+    function initUi() {
+        document.getElementById('node-legend').innerHTML = ANCHORS.map(a =>
+            `<span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${a.color}"></span>${a.label}</span>`
+        ).join('');
+
+        document.getElementById('anchor-list').innerHTML = ANCHORS.map(a => `
+            <div class="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full" style="background:${a.color}"></span>
+                    <div>
+                        <div class="text-xs font-semibold text-slate-200">${a.label}</div>
+                        <div class="text-[10px] font-mono text-slate-500">(${a.x.toFixed(1)}, ${a.y.toFixed(1)}, ${a.z.toFixed(2)}m)</div>
+                    </div>
+                </div>
+                <div class="text-right font-mono">
+                    <div id="rssi-${a.id}" class="text-xs font-bold text-slate-100">-- dBm</div>
+                    <div id="dist-${a.id}" class="text-[10px] text-slate-400">d = -- m</div>
+                </div>
+            </div>
+        `).join('');
+
+        document.querySelectorAll('.cam-btn').forEach(b => b.onclick = () => setCameraPreset(b.dataset.cam));
+
+        document.getElementById('btn-play-pause').onclick = e => {
+            state.isPlaying = !state.isPlaying;
+            e.target.textContent = state.isPlaying ? 'Pause' : 'Play';
+        };
+
+        document.getElementById('btn-reset-trail').onclick = () => {
+            trailPoints = []; trailLine.geometry.setDrawRange(0, 0);
+        };
+
+        document.getElementById('walk-speed').oninput = e => {
+            state.walkSpeed = parseFloat(e.target.value);
+            document.getElementById('walk-speed-val').textContent = `${state.walkSpeed.toFixed(1)} m/s`;
+        };
+
+        document.getElementById('csv-scrubber').oninput = e => {
+            state.isPlaying = false;
+            document.getElementById('btn-play-pause').textContent = 'Play';
+            selectRow(parseInt(e.target.value, 10));
+        };
+
+        document.getElementById('csv-upload').onchange = async e => {
+            const file = e.target.files[0];
+            if (!file) return;
+            state.liveHandle = null;
+            document.getElementById('follow-live-wrap').classList.add('hidden');
+            state.rowIndex = 0;
+            loadCsvText(await file.text(), file.name, false);
+            showToast(`Loaded ${state.rows.length} rows from ${file.name}`);
+        };
+
+        // Load rf_model_dashboard.json (129-feature ExtraTrees/RF) OR legacy HTML model
+        document.getElementById('rf-upload').onchange = async e => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const text = await file.text();
+            try {
+                if (file.name.endsWith('.json')) {
+                    FOREST_MODEL = JSON.parse(text);
+                } else {
+                    const idxFor = text.indexOf('const forest=');
+                    const idxPf = text.indexOf('let forestPoint', idxFor);
+                    let fStr = text.slice(idxFor + 13, idxPf).trim();
+                    if (fStr.endsWith(';')) fStr = fStr.slice(0, -1);
+                    FOREST_MODEL = JSON.parse(fStr);
+
+                    const idxCal = text.indexOf('const cal=');
+                    const idxEmb = text.indexOf(', embedded=', idxCal);
+                    if (idxCal !== -1 && idxEmb !== -1) {
+                        CAL_DATA = JSON.parse(text.slice(idxCal + 10, idxEmb));
+                        CAL_CX = CAL_DATA.map(r => pathLossFeature(r.slice(0, 3)));
+                    }
+                }
+                document.getElementById('ml-title-tag').textContent = `ML MODEL (${FOREST_MODEL.trees.length} TREES • ${FOREST_MODEL.cols.length} FEAT)`;
+                if (state.rows.length) selectRow(state.rowIndex);
+                showToast(`Loaded ML Model (${FOREST_MODEL.trees.length} trees, ${FOREST_MODEL.cols.length} features)`);
+            } catch (err) {
+                showToast('Could not parse ML model file.', true);
+            }
+        };
+
+        // Live CSV File Tail
+        document.getElementById('btn-live-csv').onclick = async () => {
+            if (!window.showOpenFilePicker) {
+                showToast('Live file picker requires desktop Chrome/Edge. Use Load CSV instead.', true);
+                return;
+            }
+            try {
+                const [handle] = await window.showOpenFilePicker();
+                state.liveHandle = handle;
+                state.liveSignature = '';
+                document.getElementById('follow-live-wrap').classList.remove('hidden');
+                document.getElementById('follow-live-wrap').classList.add('flex');
+                const f = await handle.getFile();
+                loadCsvText(await f.text(), f.name, true);
+            } catch (_) {}
+        };
+
+        setInterval(async () => {
+            if (!state.liveHandle || state.busy) return;
+            state.busy = true;
+            try {
+                const f = await state.liveHandle.getFile();
+                const sig = `${f.size}-${f.lastModified}`;
+                if (sig !== state.liveSignature) {
+                    state.liveSignature = sig;
+                    loadCsvText(await f.text(), f.name, true);
+                }
+            } finally { state.busy = false; }
+        }, 800);
+    }
+
+    let lastTs = 0;
+    function animate(ts) {
+        requestAnimationFrame(animate);
+        const dt = lastTs ? Math.min((ts - lastTs) / 1000, 0.1) : 0.016;
+        lastTs = ts;
+        stepGradualWalk(dt);
+        controls.update();
+        renderer.render(scene, camera);
+    }
+
+    window.onload = () => {
+        initThreeScene();
+        initUi();
+        requestAnimationFrame(animate);
+    };
+    </script>
+</body>
+</html>

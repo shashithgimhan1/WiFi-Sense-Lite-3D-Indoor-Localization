@@ -1,0 +1,13 @@
+﻿# Virtual environment & Python cache
+.venv/
+__pycache__/
+*.pyc
+
+# ESP-IDF build outputs (prevents "Filename too long" errors)
+build/
+**/build/
+sdkconfig.old
+
+# Temporary live data & IDE files
+new_data.csv
+.vscode/
